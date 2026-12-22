@@ -64,6 +64,12 @@ export const handleStripeWebhook = internalAction({
 
 		const subscriptionData = await syncStripeSubscription(customerId);
 
+		// Stripe sends every event in the account to this endpoint, including
+		// those for user plans, which have no server to update.
+		if (subscriptionData.status === "user_plan") {
+			return { success: true };
+		}
+
 		if (subscriptionData.status === "active") {
 			await ctx.runMutation(internal.stripe.internal.updateServerSubscription, {
 				stripeCustomerId: customerId,
