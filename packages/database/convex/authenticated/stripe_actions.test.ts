@@ -35,10 +35,14 @@ vi.mock("stripe", async (importOriginal) => {
 	};
 });
 
-function subscription(priceId: string, metadata: Record<string, string> = {}) {
+function subscription(
+	priceId: string,
+	metadata: Record<string, string> = {},
+	status: Stripe.Subscription.Status = "active",
+) {
 	return {
 		id: "sub_test",
-		status: "active",
+		status,
 		metadata,
 		items: { data: [{ price: { id: priceId } }] },
 		cancel_at_period_end: false,
@@ -70,7 +74,78 @@ const deliver = (type: string, customer: string) =>
 		);
 	});
 
+const planAfterEvent = (subscriptions: unknown[]) =>
+	Effect.gen(function* () {
+		const database = yield* Database;
+		const server = yield* createServer();
+		const customer = `cus_${server.discordId}`;
+		yield* database.private.server_preferences.upsertServerPreferences({
+			serverId: server.discordId,
+			stripeCustomerId: customer,
+			stripeSubscriptionId: "sub_test",
+			plan: "ADVANCED",
+		});
+		mocks.subscriptions = subscriptions;
+		yield* deliver("customer.subscription.updated", customer);
+		const preferences =
+			yield* database.private.server_preferences.getServerPreferencesByServerId(
+				{ serverId: server.discordId },
+			);
+		return {
+			plan: preferences?.plan,
+			subscriptionId: preferences?.stripeSubscriptionId,
+		};
+	});
+
 describe("handleStripeWebhook", () => {
+	for (const status of [
+		"canceled",
+		"unpaid",
+		"paused",
+		"incomplete",
+		"incomplete_expired",
+	] as const) {
+		it.scoped(`moves the server to FREE when its plan is ${status}`, () =>
+			Effect.gen(function* () {
+				expect(
+					yield* planAfterEvent([subscription(SERVER_PRICE, {}, status)]),
+				).toEqual({ plan: "FREE", subscriptionId: undefined });
+			}).pipe(Effect.provide(DatabaseTestLayer)),
+		);
+	}
+
+	for (const status of ["active", "trialing", "past_due"] as const) {
+		it.scoped(`keeps the server's plan while it is ${status}`, () =>
+			Effect.gen(function* () {
+				expect(
+					yield* planAfterEvent([subscription(SERVER_PRICE, {}, status)]),
+				).toEqual({ plan: "ADVANCED", subscriptionId: "sub_test" });
+			}).pipe(Effect.provide(DatabaseTestLayer)),
+		);
+	}
+
+	it.scoped("keeps the paid plan when a newer checkout was abandoned", () =>
+		Effect.gen(function* () {
+			const abandoned = {
+				...subscription(SERVER_PRICE, {}, "incomplete_expired"),
+				id: "sub_abandoned",
+			};
+			expect(
+				yield* planAfterEvent([abandoned, subscription(SERVER_PRICE)]),
+			).toEqual({ plan: "ADVANCED", subscriptionId: "sub_test" });
+		}).pipe(Effect.provide(DatabaseTestLayer)),
+	);
+
+	it.scoped("keeps the plan until the end of a period already paid for", () =>
+		Effect.gen(function* () {
+			expect(
+				yield* planAfterEvent([
+					{ ...subscription(SERVER_PRICE), cancel_at_period_end: true },
+				]),
+			).toEqual({ plan: "ADVANCED", subscriptionId: "sub_test" });
+		}).pipe(Effect.provide(DatabaseTestLayer)),
+	);
+
 	it.scoped("accepts user plan events, which have no server", () =>
 		Effect.gen(function* () {
 			for (const sub of [
