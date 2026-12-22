@@ -211,6 +211,10 @@ export const syncAfterCheckout = manageGuildAction({
 			server.stripeCustomerId,
 		);
 
+		if (subscriptionData.status === "user_plan") {
+			throw new Error("Server's Stripe customer has a user plan");
+		}
+
 		if (subscriptionData.status === "active") {
 			await ctx.runMutation(internal.stripe.internal.updateServerSubscription, {
 				stripeCustomerId: server.stripeCustomerId,

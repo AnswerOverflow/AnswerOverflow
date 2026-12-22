@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import type { Plan } from "./betterAuth";
+import { USER_PLANS } from "./userPlans";
 
 export const getStripeClient = (): Stripe => {
 	const secretKey = process.env.STRIPE_SECRET_KEY;
@@ -184,7 +185,20 @@ export type SyncedSubscriptionData =
 	| {
 			status: "none";
 			plan: "FREE";
+	  }
+	| {
+			// An AI chat plan, bought by a user rather than a server. Those are
+			// synced by the /stripe/user-webhook endpoint.
+			status: "user_plan";
 	  };
+
+function isUserPlanSubscription(subscription: Stripe.Subscription): boolean {
+	const priceId = subscription.items.data[0]?.price.id;
+	return (
+		Boolean(subscription.metadata.userId) ||
+		(priceId !== undefined && priceId === USER_PLANS.PRO.priceId)
+	);
+}
 
 export async function syncStripeSubscription(
 	customerId: string,
@@ -200,6 +214,10 @@ export async function syncStripeSubscription(
 	const subscription = subscriptions.data[0];
 	if (!subscription) {
 		return { status: "none", plan: "FREE" };
+	}
+
+	if (isUserPlanSubscription(subscription)) {
+		return { status: "user_plan" };
 	}
 
 	const priceId = subscription.items.data[0]?.price.id;
