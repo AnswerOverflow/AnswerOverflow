@@ -200,6 +200,13 @@ function isUserPlanSubscription(subscription: Stripe.Subscription): boolean {
 	);
 }
 
+// `past_due` keeps access while Stripe is still retrying the payment.
+const STATUSES_WITH_ACCESS: ReadonlySet<Stripe.Subscription.Status> = new Set([
+	"active",
+	"trialing",
+	"past_due",
+]);
+
 export async function syncStripeSubscription(
 	customerId: string,
 ): Promise<SyncedSubscriptionData> {
@@ -207,17 +214,22 @@ export async function syncStripeSubscription(
 
 	const subscriptions = await stripe.subscriptions.list({
 		customer: customerId,
-		limit: 1,
+		limit: 100,
 		status: "all",
 	});
 
-	const subscription = subscriptions.data[0];
-	if (!subscription) {
-		return { status: "none", plan: "FREE" };
+	const latest = subscriptions.data[0];
+	if (latest && isUserPlanSubscription(latest)) {
+		return { status: "user_plan" };
 	}
 
-	if (isUserPlanSubscription(subscription)) {
-		return { status: "user_plan" };
+	// Not just the latest: an abandoned checkout can be newer than the
+	// subscription the customer is paying for.
+	const subscription = subscriptions.data.find((s) =>
+		STATUSES_WITH_ACCESS.has(s.status),
+	);
+	if (!subscription) {
+		return { status: "none", plan: "FREE" };
 	}
 
 	const priceId = subscription.items.data[0]?.price.id;
